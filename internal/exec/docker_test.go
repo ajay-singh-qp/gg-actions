@@ -50,3 +50,19 @@ func TestSecretMountArg(t *testing.T) {
 	}
 	t.Fatal("no secret mount")
 }
+
+func TestBackoffAndRuntime(t *testing.T) {
+	for n, want := range []int{1, 2, 4, 8, 10, 10, 10} {
+		if got := int(Backoff(n).Seconds()); got != want {
+			t.Fatalf("backoff(%d)=%d want %d", n, got, want)
+		}
+	}
+	s := Spec{RunID: "r", Name: "n", Work: "/w", Out: "/o", Runtime: "runsc", Job: &pipeline.Job{Image: "i", Run: "x"}}
+	a := BuildArgs(s)
+	for i := range a {
+		if a[i] == "--runtime" && a[i+1] == "runsc" {
+			return
+		}
+	}
+	t.Fatal("no --runtime")
+}

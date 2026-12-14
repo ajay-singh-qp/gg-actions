@@ -28,6 +28,7 @@ type Spec struct {
 	Out   string   // host dir mounted at /out (reports)
 	Env   []string // KEY=VALUE, non-secret only
 
+	Runtime   string        // docker --runtime (e.g. runsc); empty = default
 	Vault     *vault.Client // nil: jobs with secrets fail
 	SecretDir string        // set per attempt by runOnce; mounted ro at /run/secrets
 }
@@ -46,6 +47,9 @@ func BuildArgs(s Spec) []string {
 		ws = "rw"
 	}
 	a := []string{"run", "--rm", "--name", ContainerName(s.RunID, s.Name)}
+	if s.Runtime != "" {
+		a = append(a, "--runtime", s.Runtime)
+	}
 	if !j.Network {
 		a = append(a, "--network", "none")
 	}
@@ -77,6 +81,13 @@ func Run(ctx context.Context, s Spec) ([]byte, error) {
 		if err == nil || ctx.Err() != nil {
 			break
 		}
+		if attempt < s.Job.Retries {
+			select {
+			case <-time.After(Backoff(attempt)):
+			case <-ctx.Done():
+				return out, err
+			}
+		}
 	}
 	return out, err
 }
@@ -100,6 +111,12 @@ func attempt(ctx context.Context, s Spec) ([]byte, error) {
 		<-done
 		return buf.Bytes(), fmt.Errorf("killed: %w", tctx.Err())
 	}
+}
+
+// Backoff is the wait before retry n+1: 1s, 2s, 4s, ... capped at 10s.
+func Backoff(n int) time.Duration {
+	d := time.Second << min(n, 4)
+	return min(d, 10*time.Second)
 }
 
 // runOnce wraps one attempt with the secret lifecycle: lease -> files -> run -> revoke + wipe.
