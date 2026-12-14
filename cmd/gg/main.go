@@ -17,6 +17,7 @@ import (
 	gexec "gg-actions/internal/exec"
 	"gg-actions/internal/pipeline"
 	"gg-actions/internal/sched"
+	"gg-actions/internal/vault"
 )
 
 func main() {
@@ -40,6 +41,8 @@ func main() {
 		fmt.Println("ok")
 	case "run":
 		os.Exit(runCmd(os.Args[2:]))
+	case "vault":
+		os.Exit(vaultCmd(os.Args[2:]))
 	case "bench":
 		bench(os.Args[2:])
 	default:
@@ -154,6 +157,17 @@ func runCmd(args []string) int {
 		return 3
 	}
 	defer os.RemoveAll(root)
+	var vc *vault.Client
+	if tok := os.Getenv("GG_VAULT_TOKEN"); tok != "" {
+		// Address comes only from operator env, never from the pipeline file:
+		// a pipeline author must not be able to choose where the token is sent.
+		addr := os.Getenv("GG_VAULT_ADDR")
+		if addr == "" {
+			fmt.Fprintln(os.Stderr, "GG_VAULT_TOKEN set but GG_VAULT_ADDR is not")
+			return 2
+		}
+		vc = &vault.Client{Addr: addr, Token: tok}
+	}
 	runID := fmt.Sprintf("%x", time.Now().UnixNano()%0xffffff)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
@@ -163,7 +177,7 @@ func runCmd(args []string) int {
 	executor := func(ctx context.Context, id string) error {
 		t := time.Now()
 		o, err := gexec.Run(ctx, gexec.Spec{RunID: runID, Name: id, Job: p.Jobs[id], Work: work, Out: out,
-			Env: []string{"REPO_URL=" + *repo}})
+			Env: []string{"REPO_URL=" + *repo}, Vault: vc})
 		mu.Lock()
 		logs[id], durs[id] = o, time.Since(t)
 		mu.Unlock()

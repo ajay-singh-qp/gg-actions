@@ -5,11 +5,15 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"time"
 
 	"gg-actions/internal/pipeline"
+	"gg-actions/internal/vault"
 )
 
 // Spec is everything needed to run one job attempt.
@@ -20,6 +24,9 @@ type Spec struct {
 	Work  string   // host dir mounted at /workspace
 	Out   string   // host dir mounted at /out (reports)
 	Env   []string // KEY=VALUE, non-secret only
+
+	Vault     *vault.Client // nil: jobs with secrets fail
+	SecretDir string        // set per attempt by runOnce; mounted ro at /run/secrets
 }
 
 func ContainerName(runID, job string) string { return "gg-" + runID + "-" + job }
@@ -48,6 +55,9 @@ func BuildArgs(s Spec) []string {
 		"-v", s.Out+":/out",
 		"-w", "/workspace",
 	)
+	if s.SecretDir != "" {
+		a = append(a, "-v", s.SecretDir+":/run/secrets:ro")
+	}
 	for _, e := range s.Env {
 		a = append(a, "-e", e)
 	}
@@ -68,7 +78,7 @@ func Run(ctx context.Context, s Spec) ([]byte, error) {
 	return out, err
 }
 
-func runOnce(ctx context.Context, s Spec) ([]byte, error) {
+func attempt(ctx context.Context, s Spec) ([]byte, error) {
 	tctx, cancel := context.WithTimeout(ctx, s.Job.Timeout)
 	defer cancel()
 	cmd := exec.Command("docker", BuildArgs(s)...)
@@ -87,6 +97,90 @@ func runOnce(ctx context.Context, s Spec) ([]byte, error) {
 		<-done
 		return buf.Bytes(), fmt.Errorf("killed: %w", tctx.Err())
 	}
+}
+
+// runOnce wraps one attempt with the secret lifecycle: lease -> files -> run -> revoke + wipe.
+// Every attempt gets fresh leases; output is redacted before it leaves this function.
+func runOnce(ctx context.Context, s Spec) ([]byte, error) {
+	cleanup, vals, err := prepareSecrets(ctx, &s)
+	if err != nil {
+		return nil, err
+	}
+	defer cleanup()
+	out, err := attempt(ctx, s)
+	return Redact(out, vals), err
+}
+
+func prepareSecrets(ctx context.Context, s *Spec) (cleanup func(), vals []string, err error) {
+	cleanup = func() {}
+	if len(s.Job.Secrets) == 0 {
+		return
+	}
+	if s.Vault == nil {
+		return nil, nil, fmt.Errorf("job %q has secrets but no vault token (set GG_VAULT_TOKEN)", s.Name)
+	}
+	// Parent 0700 keeps other host users out; leaf dirs/files are world-readable so the
+	// container's non-root user can read them (bind mounts keep host perms on Linux).
+	// ponytail: not tmpfs (macOS has none); files are zeroed before unlink. Use a tmpfs mount on Linux.
+	root, err := os.MkdirTemp("", "gg-sec-")
+	if err != nil {
+		return nil, nil, err
+	}
+	dir := filepath.Join(root, "s")
+	var leases []string
+	cleanup = func() {
+		bg, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		for _, id := range leases {
+			s.Vault.Revoke(bg, id)
+		}
+		filepath.WalkDir(root, func(p string, d fs.DirEntry, _ error) error {
+			if d != nil && d.Type().IsRegular() {
+				if st, e := os.Stat(p); e == nil {
+					os.WriteFile(p, make([]byte, st.Size()), 0o644)
+				}
+			}
+			return nil
+		})
+		os.RemoveAll(root)
+	}
+	fail := func(e error) (func(), []string, error) { cleanup(); return nil, nil, e }
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		return fail(err)
+	}
+	ttl := s.Job.Timeout + 10*time.Second
+	for _, path := range s.Job.Secrets {
+		l, err := s.Vault.Lease(ctx, path, ttl)
+		if err != nil {
+			return fail(err)
+		}
+		leases = append(leases, l.ID)
+		sub := filepath.Join(dir, strings.ReplaceAll(path, "/", "_"))
+		if err := os.Mkdir(sub, 0o755); err != nil {
+			return fail(err)
+		}
+		for k, v := range l.Data {
+			if filepath.Base(k) != k || k == ".." {
+				return fail(fmt.Errorf("bad secret key %q", k))
+			}
+			if err := os.WriteFile(filepath.Join(sub, k), []byte(v), 0o444); err != nil {
+				return fail(err)
+			}
+			if v != "" {
+				vals = append(vals, v)
+			}
+		}
+	}
+	s.SecretDir = dir
+	return
+}
+
+// Redact masks every exact occurrence of each secret value.
+func Redact(out []byte, vals []string) []byte {
+	for _, v := range vals {
+		out = bytes.ReplaceAll(out, []byte(v), []byte("***"))
+	}
+	return out
 }
 
 // Dirs makes world-writable work/out dirs (container user is nobody) under a fresh temp root.

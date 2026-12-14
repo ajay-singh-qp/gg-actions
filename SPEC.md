@@ -70,7 +70,6 @@ internal/report/        terminal + JSON + exit code
 
 ```yaml
 name: security-gate
-vault: { addr: http://127.0.0.1:8200 }   # token comes from $GG_VAULT_TOKEN, never the file
 jobs:
   clone:
     image: alpine/git:2
@@ -100,6 +99,8 @@ jobs:
 
 Job fields: `image`, `run`, `needs[]`, `secrets[]`, `network` (default `false`), `timeout` (default 5m), `allow_failure` (default false), `retries` (default 0).
 Validation errors (all fail fast before any container starts): unknown `needs`, cycle (print the cycle path), missing image/run, duplicate job.
+
+Vault address and token come only from the operator environment (`GG_VAULT_ADDR`, `GG_VAULT_TOKEN`), never from the pipeline file, so a pipeline author cannot redirect the token.
 
 ## 5. DAG scheduler
 

@@ -26,3 +26,20 @@ func TestBuildArgsGolden(t *testing.T) {
 		}
 	}
 }
+
+func TestRedact(t *testing.T) {
+	got := string(Redact([]byte("a SECRET b SECRET c tok123"), []string{"SECRET", "tok123"}))
+	if got != "a *** b *** c ***" {
+		t.Fatal(got)
+	}
+}
+
+func TestSecretMountArg(t *testing.T) {
+	s := Spec{RunID: "r", Name: "n", Work: "/w", Out: "/o", SecretDir: "/s", Job: &pipeline.Job{Image: "i", Run: "x"}}
+	for i, a := range BuildArgs(s) {
+		if a == "/s:/run/secrets:ro" && BuildArgs(s)[i-1] == "-v" {
+			return
+		}
+	}
+	t.Fatal("no secret mount")
+}
