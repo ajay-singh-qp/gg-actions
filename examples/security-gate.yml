@@ -1,7 +1,7 @@
 name: security-gate
 jobs:
   clone:
-    image: alpine/git:2
+    image: alpine/git:2.45.2
     run: git clone --depth 1 "$REPO_URL" /workspace/repo
     workspace: rw
     network: true

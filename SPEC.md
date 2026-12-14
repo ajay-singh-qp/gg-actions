@@ -72,7 +72,7 @@ internal/report/        terminal + JSON + exit code
 name: security-gate
 jobs:
   clone:
-    image: alpine/git:2
+    image: alpine/git:2.45.2
     run: git clone --depth 1 "$REPO_URL" /workspace
     network: true
   secret-scan:

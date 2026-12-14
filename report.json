@@ -1,0 +1,18 @@
+{
+  "run_id": "6ea533f5d7b9",
+  "name": "leak-test",
+  "status": "failed",
+  "jobs": [
+    {
+      "name": "plant",
+      "status": "succeeded",
+      "duration_ms": 132
+    },
+    {
+      "name": "scan",
+      "status": "failed",
+      "duration_ms": 198,
+      "log": "\n    ○\n    │╲\n    │ ○\n    ○ ░\n    ░    gitleaks\n\n\u001b[90m5:56AM\u001b[0m \u001b[32mINF\u001b[0m scan completed in 3.82ms\n\u001b[90m5:56AM\u001b[0m \u001b[31mWRN\u001b[0m leaks found: 2\n"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+# name: demo
+# jobs:
+#   clone:
+#     image: alpine/git:2.45.2
+#     run: git clone --depth 1 "$REPO_URL" /workspace/repo
+#     workspace: rw # default ro
+#     network: true # default: no network
+
+#   scan:
+#     needs: [clone]
+#     image: zricethezav/gitleaks:v8.18.4
+#     run: gitleaks detect --source /workspace/repo --no-git
+
+
+# ---
+
+name: leak-test
+jobs:
+  plant:
+    image: alpine:3.19
+    workspace: rw
+    run: |
+      mkdir -p /workspace/repo
+      echo 'aws_access_key_id = x' > /workspace/repo/config.txt
+      echo 'aws_secret_access_key = x' >> /workspace/repo/config.txt
+  scan:
+    needs: [plant]
+    image: zricethezav/gitleaks:v8.18.4
+    run: gitleaks detect --source /workspace/repo --no-git
