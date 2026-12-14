@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"math/rand"
@@ -14,10 +15,10 @@ import (
 	"sync"
 	"time"
 
-	gexec "gg-actions/internal/exec"
+	"gg-actions/internal/engine"
 	"gg-actions/internal/pipeline"
 	"gg-actions/internal/sched"
-	"gg-actions/internal/vault"
+	"gg-actions/internal/store"
 )
 
 func main() {
@@ -41,6 +42,8 @@ func main() {
 		fmt.Println("ok")
 	case "run":
 		os.Exit(runCmd(os.Args[2:]))
+	case "serve":
+		os.Exit(serveCmd(os.Args[2:]))
 	case "vault":
 		os.Exit(vaultCmd(os.Args[2:]))
 	case "bench":
@@ -128,14 +131,17 @@ func bench(args []string) {
 	fmt.Printf("queue_delay p50=%v p95=%v max=%v\n", pct(.5), pct(.95), delays[len(delays)-1])
 }
 
-// runCmd: gg run [-repo URL] [-workers N] pipeline.yml. Exit: 0 pass, 1 policy fail, 2 config, 3 infra.
+// runCmd: gg run [-repo URL] [-workers N] [-report f.json] pipeline.yml.
+// Exit: 0 pass, 1 policy failure, 2 config error, 3 infra error.
 func runCmd(args []string) int {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	repo := fs.String("repo", "", "repo URL exposed to jobs as $REPO_URL")
 	workers := fs.Int("workers", runtime.NumCPU(), "max concurrent jobs")
+	report := fs.String("report", "", "write report.json here")
+	dbPath := fs.String("db", ":memory:", "sqlite file to keep run history")
 	fs.Parse(args)
 	if fs.NArg() != 1 {
-		fmt.Fprintln(os.Stderr, "usage: gg run [-repo URL] [-workers N] pipeline.yml")
+		fmt.Fprintln(os.Stderr, "usage: gg run [-repo URL] [-workers N] [-report f.json] pipeline.yml")
 		return 2
 	}
 	b, err := os.ReadFile(fs.Arg(0))
@@ -147,63 +153,51 @@ func runCmd(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
+	vc, err := vaultFromEnv()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
 	if err := exec.Command("docker", "info").Run(); err != nil {
 		fmt.Fprintln(os.Stderr, "docker unavailable:", err)
 		return 3
 	}
-	root, work, out, err := gexec.Dirs()
+	st, err := store.Open(*dbPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 3
 	}
-	defer os.RemoveAll(root)
-	var vc *vault.Client
-	if tok := os.Getenv("GG_VAULT_TOKEN"); tok != "" {
-		// Address comes only from operator env, never from the pipeline file:
-		// a pipeline author must not be able to choose where the token is sent.
-		addr := os.Getenv("GG_VAULT_ADDR")
-		if addr == "" {
-			fmt.Fprintln(os.Stderr, "GG_VAULT_TOKEN set but GG_VAULT_ADDR is not")
-			return 2
-		}
-		vc = &vault.Client{Addr: addr, Token: tok}
-	}
-	runID := fmt.Sprintf("%x", time.Now().UnixNano()%0xffffff)
+	defer st.Close()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	var mu sync.Mutex
-	logs, durs := map[string][]byte{}, map[string]time.Duration{}
-	executor := func(ctx context.Context, id string) error {
-		t := time.Now()
-		o, err := gexec.Run(ctx, gexec.Spec{RunID: runID, Name: id, Job: p.Jobs[id], Work: work, Out: out,
-			Env: []string{"REPO_URL=" + *repo}, Vault: vc})
-		mu.Lock()
-		logs[id], durs[id] = o, time.Since(t)
-		mu.Unlock()
-		return err
+	rep, err := engine.New(st, *workers).Execute(ctx, newRunID(), p, dockerPrepare(vc, *repo))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 3
 	}
-	st := sched.Run(ctx, p.Needs(), p.AllowFailure(), *workers, executor)
-
-	ids := make([]string, 0, len(st))
-	for id := range st {
-		ids = append(ids, id)
-	}
-	sort.Strings(ids)
-	code := 0
-	for _, id := range ids {
-		fmt.Printf("%-20s %-10s %v\n", id, st[id], durs[id].Round(time.Millisecond))
-		if st[id] == sched.Failed && !p.Jobs[id].AllowFailure {
-			code = 1
-			l := strings.Split(strings.TrimSpace(string(logs[id])), "\n")
+	for _, j := range rep.Jobs {
+		fmt.Printf("%-20s %-10s %dms\n", j.Name, j.Status, j.DurationMS)
+		if j.Status == "failed" && !p.Jobs[j.Name].AllowFailure {
+			l := strings.Split(strings.TrimSpace(j.Log), "\n")
 			if len(l) > 15 {
 				l = l[len(l)-15:]
 			}
-			fmt.Printf("--- %s log tail ---\n%s\n", id, strings.Join(l, "\n"))
+			fmt.Printf("--- %s log tail ---\n%s\n", j.Name, strings.Join(l, "\n"))
+		}
+	}
+	if *report != "" {
+		out, _ := json.MarshalIndent(rep, "", "  ")
+		if err := os.WriteFile(*report, out, 0o644); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 3
 		}
 	}
 	if ctx.Err() != nil {
 		return 3
 	}
-	return code
+	if rep.Status != "passed" {
+		return 1
+	}
+	return 0
 }

@@ -4,11 +4,14 @@ package exec
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -136,8 +139,14 @@ func prepareSecrets(ctx context.Context, s *Spec) (cleanup func(), vals []string
 		}
 		filepath.WalkDir(root, func(p string, d fs.DirEntry, _ error) error {
 			if d != nil && d.Type().IsRegular() {
+				// files are 0444: chmod first or the zeroing write silently fails
 				if st, e := os.Stat(p); e == nil {
-					os.WriteFile(p, make([]byte, st.Size()), 0o644)
+					if e = os.Chmod(p, 0o600); e == nil {
+						e = os.WriteFile(p, make([]byte, st.Size()), 0o600)
+					}
+					if e != nil {
+						fmt.Fprintln(os.Stderr, "secret wipe failed:", e)
+					}
 				}
 			}
 			return nil
@@ -175,10 +184,28 @@ func prepareSecrets(ctx context.Context, s *Spec) (cleanup func(), vals []string
 	return
 }
 
-// Redact masks every exact occurrence of each secret value.
+// Redact masks every secret value in out: exact, trimmed, base64 and URL-escaped forms,
+// longest first so a value containing another is masked whole.
 func Redact(out []byte, vals []string) []byte {
+	seen := map[string]bool{}
+	var forms []string
+	add := func(f string) {
+		if f != "" && !seen[f] {
+			seen[f] = true
+			forms = append(forms, f)
+		}
+	}
 	for _, v := range vals {
-		out = bytes.ReplaceAll(out, []byte(v), []byte("***"))
+		for _, f := range []string{v, strings.TrimSpace(v)} {
+			add(f)
+			add(base64.StdEncoding.EncodeToString([]byte(f)))
+			add(base64.RawStdEncoding.EncodeToString([]byte(f)))
+			add(url.QueryEscape(f))
+		}
+	}
+	sort.Slice(forms, func(i, j int) bool { return len(forms[i]) > len(forms[j]) })
+	for _, f := range forms {
+		out = bytes.ReplaceAll(out, []byte(f), []byte("***"))
 	}
 	return out
 }

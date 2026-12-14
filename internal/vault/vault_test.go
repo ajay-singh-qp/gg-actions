@@ -97,3 +97,14 @@ func TestAuditHasNoSecrets(t *testing.T) {
 		t.Fatal("audit without admin")
 	}
 }
+
+func TestEmptyAdminFailsClosed(t *testing.T) {
+	ts := httptest.NewServer(NewServer("", nil).Handler())
+	defer ts.Close()
+	if _, err := MintToken(context.Background(), ts.URL, "", []string{"x"}, time.Minute); err == nil {
+		t.Fatal("empty admin secret authenticated")
+	}
+	if _, err := Audit(context.Background(), ts.URL, ""); err == nil {
+		t.Fatal("empty admin secret read audit")
+	}
+}

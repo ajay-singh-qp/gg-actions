@@ -76,7 +76,11 @@ func (s *Server) Handler() http.Handler {
 }
 
 func (s *Server) isAdmin(r *http.Request) bool {
-	return subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Vault-Admin")), []byte(s.admin)) == 1
+	h := r.Header.Get("X-Vault-Admin")
+	if s.admin == "" || h == "" { // fail closed: empty == empty must not authenticate
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(h), []byte(s.admin)) == 1
 }
 
 // tok returns the caller's live token. Caller holds s.mu.

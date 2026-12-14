@@ -1,7 +1,9 @@
 package exec
 
 import (
+	"encoding/base64"
 	"reflect"
+	"strings"
 	"testing"
 
 	"gg-actions/internal/pipeline"
@@ -30,6 +32,11 @@ func TestBuildArgsGolden(t *testing.T) {
 func TestRedact(t *testing.T) {
 	got := string(Redact([]byte("a SECRET b SECRET c tok123"), []string{"SECRET", "tok123"}))
 	if got != "a *** b *** c ***" {
+		t.Fatal(got)
+	}
+	enc := base64.StdEncoding.EncodeToString([]byte("tok123"))
+	got = string(Redact([]byte("x "+enc+" y tok123\n z abc"), []string{"tok123\n", "abc"}))
+	if strings.Contains(got, "tok123") || strings.Contains(got, enc) || strings.Contains(got, "abc") {
 		t.Fatal(got)
 	}
 }
